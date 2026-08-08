@@ -736,6 +736,7 @@ class ESPHomeManager:
             on_state_sub=self.async_on_state_subscription,
             on_state_request=self.async_on_state_request,
             on_device_state=entry_data.async_update_device_availability,
+            on_entity_availability_state=entry_data.async_update_entity_availability,
         )
 
         entry_data.async_save_to_store()

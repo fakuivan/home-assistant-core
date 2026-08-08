@@ -13,6 +13,7 @@ from aioesphomeapi import (
     BluetoothProxyFeature,
     DeviceInfo,
     DeviceState,
+    EntityAvailabilityState,
     EntityInfo,
     EntityState,
     HomeassistantServiceCall,
@@ -242,6 +243,9 @@ class MockESPHomeDevice:
         self.client = client
         self.state_callback: Callable[[EntityState], None]
         self.device_state_callback: Callable[[DeviceState], None]
+        self.entity_availability_state_callback: Callable[
+            [EntityAvailabilityState], None
+        ]
         self.service_call_callback: Callable[[HomeassistantServiceCall], None]
         self.on_disconnect: Callable[[bool], None]
         self.on_connect: Callable[[bool], None]
@@ -296,6 +300,10 @@ class MockESPHomeDevice:
     def set_device_state(self, state: DeviceState) -> None:
         """Mock setting device state."""
         self.device_state_callback(state)
+
+    def set_entity_availability_state(self, state: EntityAvailabilityState) -> None:
+        """Mock setting entity availability state."""
+        self.entity_availability_state_callback(state)
 
     def set_on_disconnect(self, on_disconnect: Callable[[bool], None]) -> None:
         """Set the disconnect callback."""
@@ -534,11 +542,16 @@ async def _mock_generic_device_entry(
         on_state_sub: Callable[[str, str | None], None],
         on_state_request: Callable[[str, str | None], None],
         on_device_state: Callable[[DeviceState], None] | None = None,
+        on_entity_availability_state: (
+            Callable[[EntityAvailabilityState], None] | None
+        ) = None,
     ) -> None:
         """Subscribe to states and service calls."""
         mock_device.set_state_callback(on_state)
         assert on_device_state is not None
         mock_device.device_state_callback = on_device_state
+        assert on_entity_availability_state is not None
+        mock_device.entity_availability_state_callback = on_entity_availability_state
         mock_device.set_service_call_callback(on_service_call)
         mock_device.set_home_assistant_state_subscription_callback(
             on_state_sub, on_state_request

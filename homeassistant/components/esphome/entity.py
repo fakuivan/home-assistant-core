@@ -399,6 +399,12 @@ class EsphomeEntity(EsphomeBaseEntity, Generic[_InfoT, _StateT]):  # noqa: UP046
             )
         )
         self.async_on_remove(
+            entry_data.async_subscribe_entity_availability(
+                self._static_info,
+                self._on_availability_update,
+            )
+        )
+        self.async_on_remove(
             entry_data.async_register_key_static_info_updated_callback(
                 self._static_info, self._on_static_info_update
             )
@@ -490,14 +496,17 @@ class EsphomeEntity(EsphomeBaseEntity, Generic[_InfoT, _StateT]):  # noqa: UP046
             connection_available = entry_data.expected_disconnect
         else:
             connection_available = entry_data.available
+        static_info = self._static_info
+        entity_key = (type(static_info), static_info.device_id, static_info.key)
         self._attr_available = (
             connection_available
-            and self._static_info.device_id not in entry_data.unavailable_devices
+            and static_info.device_id not in entry_data.unavailable_devices
+            and entity_key not in entry_data.unavailable_entities
         )
 
     @callback
     def _on_availability_update(self) -> None:
-        """Call when the sub-device availability changes."""
+        """Call when the sub-device or entity availability changes."""
         self._on_entry_data_changed()
         self.async_write_ha_state()
 

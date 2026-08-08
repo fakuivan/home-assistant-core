@@ -1,4 +1,4 @@
-"""Test ESPHome sub-device availability."""
+"""Test ESPHome device and entity availability."""
 
 from aioesphomeapi import (
     APIClient,
@@ -6,6 +6,10 @@ from aioesphomeapi import (
     BinarySensorInfo,
     BinarySensorState,
     DeviceState,
+    EntityAvailabilityState,
+    EntityType,
+    SensorInfo,
+    SensorState,
     SubDeviceInfo,
 )
 import pytest
@@ -92,3 +96,93 @@ async def test_sub_device_availability_reconnect_behavior_depends_on_api_version
     mock_device.set_device_state(DeviceState(device_id=1, available=True))
     await hass.async_block_till_done()
     assert hass.states.is_state("binary_sensor.sub_device_motion", STATE_ON)
+
+
+async def test_entity_availability_uses_type_device_id_and_key(
+    hass: HomeAssistant,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test entity availability is scoped to the complete entity identity."""
+    mock_device = await mock_esphome_device(
+        mock_client=mock_client,
+        device_info={
+            "devices": [
+                SubDeviceInfo(device_id=1, name="Sub Device 1"),
+                SubDeviceInfo(device_id=2, name="Sub Device 2"),
+            ]
+        },
+        entity_info=[
+            BinarySensorInfo(key=1, name="Motion", device_id=1),
+            BinarySensorInfo(key=1, name="Motion", device_id=2),
+            SensorInfo(key=1, name="Level", device_id=1),
+        ],
+        states=[
+            BinarySensorState(key=1, state=True, device_id=1),
+            BinarySensorState(key=1, state=True, device_id=2),
+            SensorState(key=1, state=42, device_id=1),
+        ],
+    )
+
+    mock_device.set_entity_availability_state(
+        EntityAvailabilityState(
+            key=1,
+            device_id=1,
+            entity_type=EntityType.BINARY_SENSOR,
+            available=False,
+        )
+    )
+    await hass.async_block_till_done()
+
+    assert hass.states.is_state("binary_sensor.sub_device_1_motion", STATE_UNAVAILABLE)
+    assert hass.states.is_state("binary_sensor.sub_device_2_motion", STATE_ON)
+    assert hass.states.is_state("sensor.sub_device_1_level", "42")
+
+    mock_device.set_device_state(DeviceState(device_id=1, available=False))
+    mock_device.set_entity_availability_state(
+        EntityAvailabilityState(
+            key=1,
+            device_id=1,
+            entity_type=EntityType.BINARY_SENSOR,
+            available=True,
+        )
+    )
+    await hass.async_block_till_done()
+
+    assert hass.states.is_state("binary_sensor.sub_device_1_motion", STATE_UNAVAILABLE)
+    assert hass.states.is_state("sensor.sub_device_1_level", STATE_UNAVAILABLE)
+
+    mock_device.set_device_state(DeviceState(device_id=1, available=True))
+    await hass.async_block_till_done()
+
+    assert hass.states.is_state("binary_sensor.sub_device_1_motion", STATE_ON)
+    assert hass.states.is_state("sensor.sub_device_1_level", "42")
+
+
+async def test_availability_defaults_reset_on_reconnect(
+    hass: HomeAssistant,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test availability defaults to true for each new API session."""
+    mock_device = await mock_esphome_device(
+        mock_client=mock_client,
+        entity_info=[BinarySensorInfo(key=1, name="Motion")],
+        states=[BinarySensorState(key=1, state=True)],
+    )
+
+    mock_device.set_entity_availability_state(
+        EntityAvailabilityState(
+            key=1,
+            entity_type=EntityType.BINARY_SENSOR,
+            available=False,
+        )
+    )
+    await hass.async_block_till_done()
+    assert hass.states.is_state("binary_sensor.test_motion", STATE_UNAVAILABLE)
+
+    await mock_device.mock_disconnect(expected_disconnect=False)
+    await mock_device.mock_connect()
+    await hass.async_block_till_done()
+
+    assert hass.states.is_state("binary_sensor.test_motion", STATE_ON)
