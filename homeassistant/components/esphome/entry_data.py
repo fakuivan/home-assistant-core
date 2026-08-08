@@ -23,8 +23,10 @@ from aioesphomeapi import (
     DateTimeInfo,
     DeviceInfo,
     DeviceState,
+    EntityAvailabilityState,
     EntityInfo,
     EntityState,
+    EntityType,
     Event,
     EventInfo,
     FanInfo,
@@ -69,6 +71,34 @@ type EntityInfoKey = tuple[type[EntityInfo], int, int]  # (info_type, device_id,
 type DeviceEntityKey = tuple[int, int]  # (device_id, key)
 
 INFO_TO_COMPONENT_TYPE: Final = {v: k for k, v in COMPONENT_TYPE_TO_INFO.items()}
+
+ENTITY_TYPE_TO_INFO: Final[dict[EntityType, type[EntityInfo]]] = {
+    EntityType.BINARY_SENSOR: BinarySensorInfo,
+    EntityType.COVER: CoverInfo,
+    EntityType.FAN: FanInfo,
+    EntityType.LIGHT: LightInfo,
+    EntityType.SENSOR: SensorInfo,
+    EntityType.SWITCH: SwitchInfo,
+    EntityType.BUTTON: ButtonInfo,
+    EntityType.TEXT_SENSOR: TextSensorInfo,
+    EntityType.CLIMATE: ClimateInfo,
+    EntityType.NUMBER: NumberInfo,
+    EntityType.DATETIME_DATE: DateInfo,
+    EntityType.DATETIME_TIME: TimeInfo,
+    EntityType.DATETIME_DATETIME: DateTimeInfo,
+    EntityType.TEXT: TextInfo,
+    EntityType.SELECT: SelectInfo,
+    EntityType.LOCK: LockInfo,
+    EntityType.VALVE: ValveInfo,
+    EntityType.MEDIA_PLAYER: MediaPlayerInfo,
+    EntityType.ALARM_CONTROL_PANEL: AlarmControlPanelInfo,
+    EntityType.WATER_HEATER: WaterHeaterInfo,
+    EntityType.INFRARED: InfraredInfo,
+    EntityType.RADIO_FREQUENCY: RadioFrequencyInfo,
+    EntityType.EVENT: EventInfo,
+    EntityType.UPDATE: UpdateInfo,
+    EntityType.CAMERA: CameraInfo,
+}
 
 _SENTINEL = object()
 SAVE_DELAY = 120
@@ -150,7 +180,11 @@ class RuntimeEntryData:
     device_availability_subscriptions: defaultdict[int, set[CALLBACK_TYPE]] = field(
         default_factory=lambda: defaultdict(set)
     )
+    entity_availability_subscriptions: dict[EntityInfoKey, CALLBACK_TYPE] = field(
+        default_factory=dict
+    )
     unavailable_devices: set[int] = field(default_factory=set)
+    unavailable_entities: set[EntityInfoKey] = field(default_factory=set)
     static_info_update_subscriptions: set[Callable[[list[EntityInfo]], None]] = field(
         default_factory=set
     )
@@ -360,6 +394,15 @@ class RuntimeEntryData:
         return partial(subscriptions.remove, callback_)
 
     @callback
+    def async_subscribe_entity_availability(
+        self, entity_info: EntityInfo, callback_: CALLBACK_TYPE
+    ) -> CALLBACK_TYPE:
+        """Subscribe to availability updates for an entity."""
+        entity_key = (type(entity_info), entity_info.device_id, entity_info.key)
+        self.entity_availability_subscriptions[entity_key] = callback_
+        return partial(delitem, self.entity_availability_subscriptions, entity_key)
+
+    @callback
     def async_subscribe_static_info_updated(
         self, callback_: Callable[[list[EntityInfo]], None]
     ) -> CALLBACK_TYPE:
@@ -435,11 +478,31 @@ class RuntimeEntryData:
             callback_()
 
     @callback
+    def async_update_entity_availability(self, state: EntityAvailabilityState) -> None:
+        """Distribute an availability update for an entity."""
+        if state.entity_type is None or not (
+            info_type := ENTITY_TYPE_TO_INFO.get(state.entity_type)
+        ):
+            return
+        entity_key = (info_type, state.device_id, state.key)
+        is_unavailable = entity_key in self.unavailable_entities
+        if is_unavailable == (not state.available):
+            return
+        if state.available:
+            self.unavailable_entities.remove(entity_key)
+        else:
+            self.unavailable_entities.add(entity_key)
+        if subscription := self.entity_availability_subscriptions.get(entity_key):
+            subscription()
+
+    @callback
     def async_prepare_availability(self, api_version: APIVersion) -> None:
         """Prepare availability before subscribing after a reconnect."""
         # Device snapshots report both values, so preserve them across reconnects.
         if api_version < MIN_VERSION_DEVICE_AVAILABILITY:
             self.unavailable_devices.clear()
+        # Entity snapshots only report unavailable entities.
+        self.unavailable_entities.clear()
 
     async def async_load_from_store(self) -> tuple[list[EntityInfo], list[UserService]]:
         """Load the retained data from store and return de-serialized data."""
