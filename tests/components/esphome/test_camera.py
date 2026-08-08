@@ -1,18 +1,23 @@
 """Test ESPHome cameras."""
 
+from collections.abc import Callable
+
 from aioesphomeapi import (
     APIClient,
     CameraInfo,
     CameraState as ESPHomeCameraState,
     DeviceState,
+    EntityAvailabilityState,
+    EntityType,
     SubDeviceInfo,
 )
+import pytest
 
 from homeassistant.components.camera import CameraState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 
-from .conftest import MockESPHomeDeviceType
+from .conftest import MockESPHomeDevice, MockESPHomeDeviceType
 
 from tests.typing import ClientSessionGenerator
 
@@ -146,13 +151,36 @@ async def test_camera_single_image_unavailable_during_request(
     assert resp.status == 500
 
 
-async def test_camera_single_image_sub_device_unavailable_during_request(
+@pytest.mark.parametrize(
+    "set_unavailable",
+    [
+        pytest.param(
+            lambda mock_device: mock_device.set_device_state(
+                DeviceState(device_id=1, available=False)
+            ),
+            id="sub-device",
+        ),
+        pytest.param(
+            lambda mock_device: mock_device.set_entity_availability_state(
+                EntityAvailabilityState(
+                    key=1,
+                    device_id=1,
+                    entity_type=EntityType.CAMERA,
+                    available=False,
+                )
+            ),
+            id="entity",
+        ),
+    ],
+)
+async def test_camera_single_image_availability_during_request(
     hass: HomeAssistant,
     mock_client: APIClient,
     mock_esphome_device: MockESPHomeDeviceType,
     hass_client: ClientSessionGenerator,
+    set_unavailable: Callable[[MockESPHomeDevice], None],
 ) -> None:
-    """Test a camera whose sub-device becomes unavailable during a request."""
+    """Test a camera that becomes unavailable during a request."""
     mock_device = await mock_esphome_device(
         mock_client=mock_client,
         device_info={"devices": [SubDeviceInfo(device_id=1, name="Sub Device")]},
@@ -162,7 +190,7 @@ async def test_camera_single_image_sub_device_unavailable_during_request(
     )
 
     def _mock_camera_image() -> None:
-        mock_device.set_device_state(DeviceState(device_id=1, available=False))
+        set_unavailable(mock_device)
 
     mock_client.request_single_image = _mock_camera_image
 
@@ -172,6 +200,33 @@ async def test_camera_single_image_sub_device_unavailable_during_request(
 
     assert hass.states.is_state("camera.sub_device_my_camera", STATE_UNAVAILABLE)
     assert resp.status == 500
+
+
+async def test_camera_entity_availability_resets_on_reconnect(
+    hass: HomeAssistant,
+    mock_client: APIClient,
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """Test sparse camera availability resets when the device reconnects."""
+    mock_device = await mock_esphome_device(
+        mock_client=mock_client,
+        entity_info=[CameraInfo(object_id="mycamera", key=1, name="my camera")],
+    )
+    mock_device.set_entity_availability_state(
+        EntityAvailabilityState(
+            key=1,
+            entity_type=EntityType.CAMERA,
+            available=False,
+        )
+    )
+    await hass.async_block_till_done()
+    assert hass.states.is_state("camera.test_my_camera", STATE_UNAVAILABLE)
+
+    await mock_device.mock_disconnect(expected_disconnect=False)
+    await mock_device.mock_connect()
+    await hass.async_block_till_done()
+
+    assert hass.states.is_state("camera.test_my_camera", CameraState.IDLE)
 
 
 async def test_camera_stream(

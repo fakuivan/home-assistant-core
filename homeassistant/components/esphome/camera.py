@@ -48,7 +48,7 @@ class EsphomeCamera(Camera, EsphomeEntity[CameraInfo, CameraState]):
     @callback
     @override
     def _on_availability_update(self) -> None:
-        """Handle sub-device availability changes."""
+        """Handle availability changes."""
         super()._on_availability_update()
         if not self.available:
             self._set_futures(False)
