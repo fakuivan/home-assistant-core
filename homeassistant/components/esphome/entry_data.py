@@ -165,6 +165,7 @@ class StoreData(TypedDict, total=False):
     api_version: dict[str, Any]
     states: dict[str, list[dict[str, Any]]]
     expected_disconnect: bool
+    unavailable_devices: list[int]
 
 
 class ESPHomeStorage(Store[StoreData]):
@@ -217,6 +218,8 @@ class RuntimeEntryData:
         default_factory=lambda: defaultdict(set)
     )
     unavailable_devices: set[int] = field(default_factory=set)
+    # Sub-devices whose availability has not arrived yet in this session
+    devices_awaiting_availability: set[int] = field(default_factory=set)
     static_info_update_subscriptions: set[Callable[[list[EntityInfo]], None]] = field(
         default_factory=set
     )
@@ -537,28 +540,47 @@ class RuntimeEntryData:
         for callback_ in self.device_update_subscriptions.copy():
             callback_()
 
+    def is_device_available(self, device_id: int) -> bool:
+        """Return if the device reported a sub-device as available."""
+        return (
+            device_id not in self.unavailable_devices
+            and device_id not in self.devices_awaiting_availability
+        )
+
     @callback
     def async_update_device_availability(self, state: DeviceState) -> None:
         """Distribute an availability update for a device."""
         device_id = state.device_id
-        is_unavailable = device_id in self.unavailable_devices
-        if is_unavailable == (not state.available):
+        if not device_id:
+            # Id 0 is the main device, whose entities this must never hide
             return
+        was_available = self.is_device_available(device_id)
+        self.devices_awaiting_availability.discard(device_id)
         if state.available:
-            self.unavailable_devices.remove(device_id)
+            self.unavailable_devices.discard(device_id)
         else:
             self.unavailable_devices.add(device_id)
+        if self.is_device_available(device_id) == was_available:
+            return
         for callback_ in tuple(
             self.device_availability_subscriptions.get(device_id, ())
         ):
             callback_()
 
     @callback
-    def async_prepare_availability(self, api_version: APIVersion) -> None:
+    def async_prepare_availability(
+        self, api_version: APIVersion, device_info: DeviceInfo
+    ) -> None:
         """Prepare availability before subscribing after a reconnect."""
-        # Device snapshots report both values, so preserve them across reconnects.
         if api_version < MIN_VERSION_DEVICE_AVAILABILITY:
             self.unavailable_devices.clear()
+            self.devices_awaiting_availability.clear()
+            return
+        # The device sends every sub-device's availability before any entity
+        # state, so its entities stay unavailable until that arrives
+        self.devices_awaiting_availability = {
+            sub_device.device_id for sub_device in device_info.devices
+        }
 
     @property
     def has_deep_sleep(self) -> bool:
@@ -602,6 +624,7 @@ class RuntimeEntryData:
             self.device_wizard = DeviceWizard.from_dict(device_wizard)
         restored_states = restored.pop("states", {})
         expected_disconnect = restored.pop("expected_disconnect", False)
+        unavailable_devices = restored.pop("unavailable_devices", [])
         infos: list[EntityInfo] = []
         for comp_type, restored_infos in restored.items():
             if TYPE_CHECKING:
@@ -616,6 +639,7 @@ class RuntimeEntryData:
         ]
         if restore_states and self.has_deep_sleep:
             self.expected_disconnect = expected_disconnect
+            self.unavailable_devices = set(unavailable_devices)
             # Only states owned by a restored entity are seeded
             slots = {(type(info), info.device_id, info.key) for info in infos}
             for comp_type, comp_states in restored_states.items():
@@ -665,6 +689,7 @@ class RuntimeEntryData:
         ]
         if self.has_deep_sleep:
             store_data["expected_disconnect"] = self.expected_disconnect
+            store_data["unavailable_devices"] = sorted(self.unavailable_devices)
             store_data["states"] = {
                 STATE_TYPE_TO_COMPONENT_TYPE[state_type]: [
                     state.to_dict() for state in states.values()

@@ -40,6 +40,7 @@ from homeassistant.components.esphome.const import (
     DEFAULT_NEW_CONFIG_ALLOW_ALLOW_SERVICE_CALLS,
     DOMAIN,
 )
+from homeassistant.components.esphome.entry_data import MIN_VERSION_DEVICE_AVAILABILITY
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -333,6 +334,8 @@ class MockESPHomeDevice:
         self.voice_assistant_wake_word_audio = False
         self.on_log_message: Callable[[SubscribeLogsResponse], None]
         self.device_info = device_info
+        # Sub-devices reported unavailable on subscribe; None sends no device states
+        self.unavailable_device_ids: set[int] | None = set()
         self.current_log_level = LogLevel.LOG_LEVEL_NONE
 
     def set_state_callback(self, state_callback: Callable[[EntityState], None]) -> None:
@@ -604,6 +607,20 @@ async def _mock_generic_device_entry(
         mock_device.set_home_assistant_state_subscription_callback(
             on_state_sub, on_state_request
         )
+        # Like the firmware, report every sub-device's availability first
+        if (
+            mock_device.unavailable_device_ids is not None
+            and mock_client.api_version >= MIN_VERSION_DEVICE_AVAILABILITY
+        ):
+            # The devices of this connection, which a test may have changed since setup
+            for sub_device in mock_device.entry.runtime_data.device_info.devices:
+                on_device_state(
+                    DeviceState(
+                        device_id=sub_device.device_id,
+                        available=sub_device.device_id
+                        not in mock_device.unavailable_device_ids,
+                    )
+                )
         # Set the initial states
         for state in mock_device.states:
             on_state(state)

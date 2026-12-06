@@ -47,7 +47,11 @@ class EsphomeBinarySensor(
     @override
     def available(self) -> bool:
         """Return True if entity is available."""
-        return self._static_info.is_status_binary_sensor or super().available
+        if self._static_info.is_status_binary_sensor:
+            # The connection is this sensor's state, so only an unavailable
+            # sub-device makes it unavailable
+            return self._entry_data.is_device_available(self._static_info.device_id)
+        return super().available
 
 
 async_setup_entry = partial(

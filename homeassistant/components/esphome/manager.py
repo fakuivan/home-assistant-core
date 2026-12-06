@@ -784,7 +784,7 @@ class ESPHomeManager:
 
         api_version = cli.api_version
         assert api_version is not None, "API version must be set"
-        entry_data.async_prepare_availability(api_version)
+        entry_data.async_prepare_availability(api_version, device_info)
         entry_data.device_capabilities = await cli.device_capabilities_compat(
             device_info
         )

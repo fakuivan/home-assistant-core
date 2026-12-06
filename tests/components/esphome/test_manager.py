@@ -23,6 +23,7 @@ from aioesphomeapi import (
     DeviceCapabilities,
     DeviceInfo,
     DeviceRelation,
+    DeviceState,
     EncryptionPlaintextAPIError,
     EntityInfo,
     EntityState,
@@ -284,6 +285,7 @@ def _seed_deep_sleep_storage(
     states: dict[str, list[Any]] | None = None,
     expected_disconnect: bool | None = True,
     sub_devices: list[SubDeviceInfo] | None = None,
+    unavailable_devices: list[int] | None = None,
 ) -> MockConfigEntry:
     """Seed storage as if a deep-sleep device had persisted its last known state.
 
@@ -317,6 +319,8 @@ def _seed_deep_sleep_storage(
     if expected_disconnect is not None:
         data["states"] = states or _DEEP_SLEEP_SENSOR_STATES
         data["expected_disconnect"] = expected_disconnect
+    if unavailable_devices is not None:
+        data["unavailable_devices"] = unavailable_devices
     storage_key = f"{DOMAIN}.{entry.entry_id}"
     hass_storage[storage_key] = {
         "version": 1,
@@ -594,6 +598,72 @@ async def test_cold_start_restores_same_key_on_sub_devices(
         entity_entry = entity_registry.async_get(entity_id)
         assert entity_entry is not None
         assert entity_entry.device_id == sub_device.id
+
+
+async def test_deep_sleep_device_persists_unavailable_sub_devices(
+    hass: HomeAssistant,
+    mock_client: APIClient,
+    hass_storage: dict[str, Any],
+    mock_esphome_device: MockESPHomeDeviceType,
+) -> None:
+    """A deep-sleep device persists which sub devices it reported unavailable."""
+    device = await mock_esphome_device(
+        mock_client=mock_client,
+        entity_info=_SUB_DEVICE_SENSOR_INFOS,
+        states=_SUB_DEVICE_SENSOR_STATES,
+        device_info={
+            "has_deep_sleep": True,
+            "devices": _sub_devices(DeviceRelation.VIA),
+        },
+    )
+    device.set_device_state(DeviceState(device_id=11111111, available=False))
+    await hass.async_block_till_done()
+    entry = device.entry
+
+    await device.mock_disconnect(expected_disconnect=True)
+    # Unloading flushes the delayed save scheduled on disconnect
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    data = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]
+    assert data["unavailable_devices"] == [11111111]
+
+
+@pytest.mark.parametrize(
+    ("unavailable_devices", "expected"),
+    [
+        pytest.param([11111111], (STATE_UNAVAILABLE, "22"), id="one_unavailable"),
+        pytest.param(None, ("11", "22"), id="legacy_payload"),
+    ],
+)
+async def test_cold_start_restores_unavailable_sub_devices(
+    hass: HomeAssistant,
+    mock_client: APIClient,
+    hass_storage: dict[str, Any],
+    entity_registry: er.EntityRegistry,
+    unavailable_devices: list[int] | None,
+    expected: tuple[str, str],
+) -> None:
+    """A sub device reported unavailable before deep sleep stays unavailable."""
+    entry = _seed_deep_sleep_storage(
+        hass,
+        hass_storage,
+        infos={"sensor": _SUB_DEVICE_SENSOR_INFOS},
+        states={"sensor": [state.to_dict() for state in _SUB_DEVICE_SENSOR_STATES]},
+        sub_devices=_sub_devices(DeviceRelation.VIA),
+        unavailable_devices=unavailable_devices,
+    )
+
+    await _async_setup_without_connecting(hass, mock_client, entry)
+
+    for info, expected_state in zip(_SUB_DEVICE_SENSOR_INFOS, expected, strict=True):
+        entity_id = entity_registry.async_get_entity_id(
+            "sensor", DOMAIN, build_device_unique_id("11:22:33:44:55:AA", info)
+        )
+        assert entity_id is not None
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == expected_state
 
 
 async def test_restored_state_of_removed_entity_dropped_on_wake(

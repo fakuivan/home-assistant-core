@@ -554,6 +554,8 @@ class EsphomeEntity(EsphomeBaseEntity, Generic[_InfoT, _StateT]):  # noqa: UP046
         )
         self._subscribe_key_updates()
         self.async_on_remove(self._unsubscribe_key_updates)
+        # Availability may have changed between creating the entity and subscribing
+        self._on_entry_data_changed()
         self._update_state_from_entry_data()
 
     @callback
@@ -669,9 +671,8 @@ class EsphomeEntity(EsphomeBaseEntity, Generic[_InfoT, _StateT]):  # noqa: UP046
             connection_available = entry_data.expected_disconnect
         else:
             connection_available = entry_data.available
-        self._attr_available = (
-            connection_available
-            and self._static_info.device_id not in entry_data.unavailable_devices
+        self._attr_available = connection_available and entry_data.is_device_available(
+            self._static_info.device_id
         )
 
     @callback
