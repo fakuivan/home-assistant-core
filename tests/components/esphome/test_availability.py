@@ -58,8 +58,8 @@ async def test_sub_device_availability_only_affects_its_entities(
 @pytest.mark.parametrize(
     ("api_version", "state_after_reconnect"),
     [
-        pytest.param(APIVersion(1, 14), STATE_ON, id="unsupported"),
-        pytest.param(APIVersion(1, 15), STATE_UNAVAILABLE, id="supported"),
+        pytest.param(APIVersion(1, 20), STATE_ON, id="unsupported"),
+        pytest.param(APIVersion(1, 21), STATE_UNAVAILABLE, id="supported"),
     ],
 )
 async def test_sub_device_availability_reconnect_behavior_depends_on_api_version(
